@@ -6,7 +6,10 @@ import type { Id } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { presets } from "../../crm.config.ts";
+import { newPeople } from "../../shared/logic.ts";
+import type { ImportResult } from "../../shared/logic.ts";
 import { personInput, settingsInput, touchInput } from "../../shared/schemas.ts";
+import { MAX_STAGES, normalizeStages, stagesInput } from "../../shared/stages.ts";
 import { TOUCH_KINDS, emptyPerson } from "../../shared/types.ts";
 import type { Db, Person, Touch } from "../../shared/types.ts";
 import { personFields } from "./schema";
@@ -16,6 +19,8 @@ import { personFields } from "./schema";
 export const MAX_PEOPLE = 2000;
 export const MAX_TOUCHES = 5000;
 const MAX_BODY = 10_000;
+
+export { MAX_STAGES };
 
 export type Flavor = keyof typeof presets;
 export const isFlavor = (f: string): f is Flavor => f in presets;
@@ -54,9 +59,30 @@ export async function settingsRow(ctx: QueryCtx | MutationCtx, userId: Id<"users
   return await ctx.db.query("crmSettings").withIndex("by_user", (q) => q.eq("userId", userId)).first();
 }
 
+/** The member's CRM type, with their own stages on top when they made some. */
 export async function flavorOf(ctx: QueryCtx | MutationCtx, userId: Id<"users">) {
-  const f = (await settingsRow(ctx, userId))?.flavor ?? "";
-  return presets[isFlavor(f) ? f : "roster"];
+  const s = await settingsRow(ctx, userId);
+  const f = s?.flavor ?? "";
+  const preset = presets[isFlavor(f) ? f : "roster"];
+  const own = s?.customStages;
+  return own?.length ? { ...preset, stages: own, firstStage: own[0]!.id } : preset;
+}
+
+/** The 1BB founders, grouped: "a@x.com,b@x.com;c@x.com" is two people, the first with two sign-ins. Only they share clients (convex/shared.ts). */
+const founderGroups = () => (process.env.FOUNDER_EMAILS ?? "").split(";").map((g) => g.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean)).filter((g) => g.length > 0);
+export const founderEmails = () => founderGroups().flat();
+/** Which founder an email belongs to, or "" for everyone else. */
+export function founderOfEmail(email: string): string {
+  const e = email.trim().toLowerCase();
+  const at = e ? founderGroups().findIndex((g) => g.includes(e)) : -1;
+  return at < 0 ? "" : `founder:${at}`;
+}
+/** Which founder this account is, or "" for everyone else. On the dev database every test sign-in counts as its own founder. */
+export async function founderOf(ctx: QueryCtx | MutationCtx, userId: Id<"users">): Promise<string> {
+  const user = await ctx.db.get(userId);
+  if (!user) return "";
+  if (process.env.TEST_LOGIN === "1" && user.isAnonymous) return `test:${userId}`;
+  return founderOfEmail(user.email ?? "");
 }
 
 /** One of this member's people, or a not-found error. Never someone else's row. */
@@ -83,7 +109,8 @@ export const me = query({
     if (!userId) return { signedIn: false as const };
     const user = await ctx.db.get(userId);
     const isM = await isMember(ctx, userId);
-    return { signedIn: true as const, email: user?.email ?? "", name: user?.name ?? "", member: isM, flavor: isM ? ((await settingsRow(ctx, userId))?.flavor ?? "") : "" };
+    const s = isM ? await settingsRow(ctx, userId) : null;
+    return { signedIn: true as const, email: user?.email ?? "", name: user?.name ?? "", member: isM, flavor: s?.flavor ?? "", stages: s?.customStages ?? [], founder: isM && (await founderOf(ctx, userId)) !== "" };
   },
 });
 
@@ -155,21 +182,17 @@ export const ops = {
     return { ...row, id };
   },
 
-  async importPeople(ctx: MutationCtx, userId: Id<"users">, rows: unknown[]) {
+  async importPeople(ctx: MutationCtx, userId: Id<"users">, rows: unknown[]): Promise<ImportResult> {
     const have = await mine(ctx, userId).people();
     const preset = await flavorOf(ctx, userId);
-    const emails = new Set(have.map((p) => p.email.toLowerCase()).filter(Boolean));
-    let added = 0;
-    for (const raw of rows) {
-      if (have.length + added >= MAX_PEOPLE) break;
-      const row = await clean(ctx, userId, check(personInput.required({ name: true }), raw));
-      const email = (row.email ?? "").toLowerCase();
-      if (email && emails.has(email)) continue;
-      if (email) emails.add(email);
-      await ctx.db.insert("people", { userId, ...emptyPerson(), stage: preset.firstStage, createdAt: new Date().toISOString(), ...row });
-      added++;
-    }
-    return { added, skipped: rows.length - added };
+    // Check every row before the first save, so one bad row cannot leave the earlier ones behind.
+    const cleaned = [];
+    for (const raw of rows) cleaned.push(await clean(ctx, userId, check(personInput.required({ name: true }), raw)));
+    // Already here: same email, or same phone and name. Whatever is left is new, up to the limit.
+    const fresh = newPeople(have, cleaned);
+    const fits = fresh.slice(0, Math.max(0, MAX_PEOPLE - have.length));
+    for (const row of fits) await ctx.db.insert("people", { userId, ...emptyPerson(), stage: preset.firstStage, createdAt: new Date().toISOString(), ...row });
+    return { added: fits.length, skipped: cleaned.length - fresh.length, full: fresh.length - fits.length };
   },
 
   async updatePerson(ctx: MutationCtx, userId: Id<"users">, id: string, changes: unknown) {
@@ -199,8 +222,14 @@ export const ops = {
 
   async importTouches(ctx: MutationCtx, userId: Id<"users">, rows: unknown[]) {
     const have = await mine(ctx, userId).touches();
+    // Check every row before the first save, so one bad row cannot leave the earlier ones behind.
+    const cleaned = rows.map((raw) => {
+      const data = check(touchInput, raw);
+      if (data.body.length > MAX_BODY) fail("That is too long to save here. Paste a shorter summary.");
+      return data;
+    });
     let added = 0;
-    for (const raw of rows) {
+    for (const raw of cleaned) {
       if (have.length >= MAX_TOUCHES) break;
       if ((await saveTouch(ctx, userId, raw, have)).touch) added++;
     }
@@ -225,9 +254,22 @@ export const ops = {
   async setFlavor(ctx: MutationCtx, userId: Id<"users">, flavor: Flavor) {
     const preset = presets[flavor];
     const first = !(await settingsRow(ctx, userId))?.flavor;
-    await upsertSettings(ctx, userId, first ? { flavor, quietDays: preset.defaults.quietDays, dailyGoal: preset.defaults.dailyGoal } : { flavor });
+    // A new type brings its own stages, so stages the member made for the old type are dropped.
+    await upsertSettings(ctx, userId, first ? { flavor, quietDays: preset.defaults.quietDays, dailyGoal: preset.defaults.dailyGoal } : { flavor, customStages: undefined });
     for (const p of await mine(ctx, userId).people()) if (!preset.stages.some((s) => s.id === p.stage)) await ctx.db.patch(p._id, { stage: preset.firstStage });
     return { ok: true };
+  },
+
+  /** Replace the member's stages. A stage keeps its id when it is only renamed, so people stay in it. Anyone in a removed stage moves to the first one. */
+  async setStages(ctx: MutationCtx, userId: Id<"users">, input: unknown) {
+    const { stages } = check(stagesInput, input);
+    let out;
+    try { out = normalizeStages(stages); }
+    catch (e) { return fail(e instanceof Error ? e.message : "Check the stages and try again."); }
+    await upsertSettings(ctx, userId, { customStages: out });
+    const ids = new Set(out.map((s) => s.id));
+    for (const p of await mine(ctx, userId).people()) if (!ids.has(p.stage)) await ctx.db.patch(p._id, { stage: out[0]!.id });
+    return { ok: true, stages: out };
   },
 };
 
@@ -241,6 +283,10 @@ export const removeTouch = mutation({ args: { id: v.string() }, handler: async (
 export const updateSettings = mutation({
   args: { settings: v.object({ businessName: v.optional(v.string()), yourName: v.optional(v.string()), quietDays: v.optional(v.number()), dailyGoal: v.optional(v.number()), theme: v.optional(v.string()) }) },
   handler: async (ctx, { settings }) => ops.updateSettings(ctx, await member(ctx), settings),
+});
+export const setStages = mutation({
+  args: { stages: v.array(v.object({ id: v.optional(v.string()), label: v.string(), rest: v.optional(v.boolean()) })) },
+  handler: async (ctx, { stages }) => ops.setStages(ctx, await member(ctx), { stages }),
 });
 export const setFlavor = mutation({
   args: { flavor: v.union(v.literal("roster"), v.literal("hitlist"), v.literal("giftbook")) },

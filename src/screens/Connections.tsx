@@ -122,7 +122,7 @@ export function Connections() {
 
   return (
     <>
-      {host.hosted ? (
+      {host.connectionsExtra ? host.connectionsExtra() : host.hosted ? (
         <Card title="Bring your conversations in" className="rise">
           <p className="text-soft">Drop in a calendar file or paste a conversation below, and it is saved under the right person. Want Claude to pull in your calendar, call recorder, texts and email for you? That works when you run your own copy. It is free and takes about 5 minutes.</p>
           <a className={`${btnClass()} mt-4`} href="#/grow">See how to run your own copy</a>

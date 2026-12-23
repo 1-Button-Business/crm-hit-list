@@ -1,0 +1,70 @@
+# Removes merge-when-green when the pull request head or base moves.
+#
+# pull_request_target runs the copy of this file on main. It does not check
+# out the pull request and it does not run the pull request's code. The only
+# permission is pull-requests: write, which is enough to remove a label.
+#
+# The clock is this run's start, not the pull request's updated time. If the
+# label time cannot be read, the label is removed. A label added after this
+# run started is left in place. Force-push restores and automatic base
+# updates are moves too: synchronize and a base edit cover those webhooks,
+# and the merge gate treats head_ref_restored and
+# automatic_base_change_succeeded as moves.
+name: Clear merge label
+
+on:
+  pull_request_target:
+    types: [synchronize, reopened, edited]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  clear:
+    name: Remove the label when the head or base moves
+    if: github.event.action == 'synchronize' || github.event.action == 'reopened' || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Remove the label unless it was added again after this run started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          case "$NUMBER" in
+            ''|*[!0-9]*) echo "Bad pull request number."; exit 1 ;;
+          esac
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          on=$(gh api "repos/$REPO/issues/${NUMBER}/labels" | jq -r --arg name "merge-when-green" '[.[].name] | index($name) != null')
+          if [ "$on" != "true" ]; then
+            echo "PR #$NUMBER has no merge label."
+            exit 0
+          fi
+          remove() {
+            gh api --method DELETE "repos/$REPO/issues/${NUMBER}/labels/merge-when-green"
+            echo "Removed merge-when-green from #$NUMBER."
+          }
+          last=$(gh api --paginate --slurp "repos/$REPO/issues/${NUMBER}/events?per_page=100" \
+            | jq -r --arg name "merge-when-green" '[.[][] | select(.event == "labeled" and .label.name == $name) | .created_at] | sort | last // empty')
+          if [ -z "$last" ]; then
+            echo "PR #$NUMBER label time is unclear — removing it."
+            remove
+            exit 0
+          fi
+          if ! start_epoch=$(date -d "$started" +%s 2>/dev/null); then
+            echo "Run start is unclear — removing the label."
+            remove
+            exit 0
+          fi
+          if ! label_epoch=$(date -d "$last" +%s 2>/dev/null); then
+            echo "Label time is unclear — removing it."
+            remove
+            exit 0
+          fi
+          if [ "$label_epoch" -gt "$start_epoch" ]; then
+            echo "PR #$NUMBER was labelled again after this run started — leaving it."
+            exit 0
+          fi
+          remove

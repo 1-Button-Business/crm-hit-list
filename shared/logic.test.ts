@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Person, Touch } from "./types.ts";
 import { emptyPerson } from "./types.ts";
 import {
-  addDays, daysUntilNext, dueFollowUps, fillTemplate, parseCsv, peopleToCsv, quietPeople,
+  addDays, daysUntilNext, dueFollowUps, fillTemplate, newPeople, parseCsv, peopleToCsv, quietPeople,
   reachOutsOn, referrers, rowsToPeople, streak, tidyDay, upcomingDates,
 } from "./logic.ts";
 
@@ -13,6 +13,34 @@ const person = (id: string, over: Partial<Person> = {}): Person =>
   ({ ...emptyPerson(), id, name: id, createdAt: at("2026-01-01"), ...over });
 const touch = (personId: string, day: string, kind: Touch["kind"] = "call"): Touch =>
   ({ id: `${personId}-${day}-${kind}`, personId, kind, body: "", at: at(day) });
+
+test("new people: the same phone and name is the same person, however the number is typed", () => {
+  const have = [{ name: "Sam Lee", email: "", phone: "(555) 010-0100" }];
+  assert.deepEqual(newPeople(have, [{ name: "sam lee", phone: "+1 555 010 0100" }]), []);
+});
+
+test("new people: a shared phone with a different name is kept", () => {
+  const have = [{ name: "Sam Lee", email: "", phone: "555-010-0100" }];
+  const rows = [{ name: "Pat Lee", phone: "555-010-0100" }];
+  assert.deepEqual(newPeople(have, rows), rows);
+});
+
+test("new people: a known email is skipped, and so is a double inside the same list", () => {
+  const have = [{ name: "Jane", email: "J@x.com", phone: "" }];
+  const rows = [{ name: "Jane again", email: "j@X.com" }, { name: "New", phone: "555 010 0111" }, { name: "new", phone: "5550100111" }, { name: "No details" }, { name: "No details" }];
+  assert.deepEqual(newPeople(have, rows).map((r) => r.name), ["New", "No details", "No details"]);
+});
+
+test("new people: a row skipped by email still stops its own double later in the list", () => {
+  const have = [{ name: "Jane", email: "j@x.com", phone: "" }];
+  const rows = [{ name: "Jane", email: "j@x.com", phone: "555-010-0100" }, { name: "Jane", phone: "555-010-0100" }];
+  assert.deepEqual(newPeople(have, rows), []);
+});
+
+test("new people: a number too short to trust never matches", () => {
+  const have = [{ name: "Sam", email: "", phone: "123" }];
+  assert.equal(newPeople(have, [{ name: "Sam", phone: "123" }]).length, 1);
+});
 
 test("quiet people: quiet long enough, most quiet first", () => {
   const people = [person("a"), person("b"), person("c")];

@@ -20,9 +20,14 @@
 
 ### 2. The database and the login (no client data yet)
 3. `cd online && npx convex deploy --yes --cmd 'npm run build' --cmd-url-env-var-name VITE_CONVEX_URL`. The first run asks to create a project: call it `my-crm`. It prints the Convex address. Write down the `.convex.site` version of it.
-4. Put that `.convex.site` address in `online/wrangler.jsonc` under `vars.CONVEX_SITE`. Rename `"name"` if the owner wants.
-5. `npx wrangler deploy`. It prints the site address, ending in `.workers.dev`. If they want their own domain, do step 6 first and use that address here instead.
-6. Optional, their own domain: the domain must be added to their Cloudflare account (Cloudflare walks them through changing the nameservers where they bought it; this can take a few hours). Then add to `wrangler.jsonc`: `"routes": [{ "pattern": "crm.theirbusiness.com", "custom_domain": true }]` and run `npx wrangler deploy` again. Cloudflare makes the address and its HTTPS certificate on its own.
+4. Put that `.convex.site` address in `online/wrangler.jsonc` under `vars.CONVEX_SITE`. Rename `"name"` if the owner wants. Then save it, because step 5 refuses unsaved changes: `git add wrangler.jsonc && git commit -m "Point the site at my database"`.
+5. From `online/`, put the database code and the screens online with this one command. Do not run `npm run build` on its own before `wrangler deploy`: that leaves the database address out, and the site opens blank. If the command stops without printing anything, there are unsaved changes: run `git status`, commit them, and try again. `/api/health` then reports the commit that is live. It prints the site address, ending in `.workers.dev`. If they want their own domain, do step 6 first and use that address here instead. Leave `--var GIT_SHA` off and the page says `unknown`.
+
+   ```bash
+   test -z "$(git status --porcelain)" && sha=$(git rev-parse HEAD) && npx convex deploy --yes --cmd 'npm run build' --cmd-url-env-var-name VITE_CONVEX_URL && npx wrangler deploy --var GIT_SHA:"$sha"
+   ```
+
+6. Optional, their own domain: the domain must be added to their Cloudflare account (Cloudflare walks them through changing the nameservers where they bought it; this can take a few hours). Then add to `wrangler.jsonc`: `"routes": [{ "pattern": "crm.theirbusiness.com", "custom_domain": true }]`. Commit that change, then run the command from step 5 again. Cloudflare makes the address and its HTTPS certificate on its own.
 7. `node setup.mjs owner@theirbusiness.com https://their-site-address`. Use the exact address from step 5 or 6, no slash at the end. It sets the sign-in keys and prints a setup code. Only that email can ever sign in.
 8. The owner opens the address, presses "First time here? Make your login", and types their email, a new password and the setup code. You never see the password.
 

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { parseCsv, rowsToPeople } from "../../shared/logic.ts";
+import type { ImportResult } from "../../shared/logic.ts";
 import { config } from "../../crm.config.ts";
 import { useCrm } from "../crm.ts";
 import { Area, Button, Card, Empty, go, plural } from "../ui.tsx";
@@ -8,7 +9,7 @@ export function ImportPage() {
   const { actions, say } = useCrm();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ added: number; skipped: number } | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
   const found = text.trim() ? rowsToPeople(parseCsv(text)) : [];
 
   async function run() {
@@ -29,7 +30,7 @@ export function ImportPage() {
               onChange={async (e) => { const f = e.target.files?.[0]; if (f) { setResult(null); setText(await f.text()); } }} />
           </label>
           <Area label="Or paste it here" rows={6} value={text} onChange={(e) => { setResult(null); setText(e.target.value); }} placeholder={"Name,Email,Phone\nJane Doe,jane@example.com,555-0100"} />
-          {result && <p role="status" className="font-semibold text-good">Added {plural(result.added, "person", "people")}.{result.skipped > 0 && ` Skipped ${result.skipped} already in your CRM.`} <a className="underline" href="#/people">See them</a></p>}
+          {result && <p role="status" className="font-semibold text-good">Added {plural(result.added, "person", "people")}.{result.skipped > 0 && ` Skipped ${result.skipped} already in your CRM.`}{result.full > 0 && ` ${result.full} did not fit because your CRM is full.`} <a className="underline" href="#/people">See them</a></p>}
           {text.trim().split("\n").length > 1 && found.length === 0 && <Empty title="Could not find any people in that"><p>Make sure the first row has column names like Name, Email and Phone.</p></Empty>}
         </div>
       </Card>
@@ -48,7 +49,7 @@ export function ImportPage() {
               </table>
             </div>
             {found.length > 5 && <p className="text-sm text-soft">Showing the first 5 of {found.length}.</p>}
-            <p className="text-soft">Everyone starts in "{config.stages.find((s) => s.id === config.firstStage)?.label}". Anyone whose email is already in your CRM is skipped.</p>
+            <p className="text-soft">Everyone starts in "{config.stages.find((s) => s.id === config.firstStage)?.label}". Anyone already in your CRM is skipped: same email, or same phone and name.</p>
             <div className="flex flex-wrap gap-2">
               <Button onClick={run} disabled={busy}>{busy ? "Importing" : `Import ${plural(found.length, "person", "people")}`}</Button>
               <Button kind="quiet" onClick={() => setText("")}>Start over</Button>

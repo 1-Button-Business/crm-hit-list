@@ -19,8 +19,9 @@ Claude -> your-site/mcp/<private key> -> Convex   (only if you turn on "Connect 
 
 ```bash
 npm run check                                                                         # types, rule tests, build
-npx convex deploy --yes --cmd 'npm run build' --cmd-url-env-var-name VITE_CONVEX_URL  # database + screens
-npx wrangler deploy                                                                   # put the screens online
+# Put a new version online: the database code, then the screens. Commit first. Unsaved changes stop the line.
+# Never run `npm run build` on its own before `wrangler deploy`. It leaves the database address out, and the site opens blank.
+test -z "$(git status --porcelain)" && sha=$(git rev-parse HEAD) && npx convex deploy --yes --cmd 'npm run build' --cmd-url-env-var-name VITE_CONVEX_URL && npx wrangler deploy --var GIT_SHA:"$sha"
 npx convex run --prod owner:resetLogin                                                # forgot the password
 node setup.mjs you@yourbusiness.com --new-code                                        # then a fresh setup code
 ```

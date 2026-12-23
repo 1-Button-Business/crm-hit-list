@@ -4,7 +4,7 @@ import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import { ExternalLink, Trash2 } from "lucide-react";
 import { api } from "../convex/_generated/api";
-import { Button, Card, Chip } from "../../src/ui.tsx";
+import { Button, Card, Chip, btnClass } from "../../src/ui.tsx";
 
 /** Where Claude connects. On a live site (1BB's or a member's own) it is the site's own address, which passes it on; on this computer, Convex directly. */
 const mcpBase = () => !["localhost", "127.0.0.1"].includes(location.hostname)
@@ -43,7 +43,7 @@ export function ConnectClaude() {
   return (
     <Card title="Connect Claude">
       <div className="grid gap-4">
-        <p>Let your own Claude run this CRM for you. It can bring in your people from another CRM, your texts and your email, add fields, save how you work, and fill your dashboard from Stripe, HubSpot or QuickBooks.</p>
+        <p>Let your own Claude run this CRM for you. It can bring in your people from another CRM, your texts and your email, change your colors and stages, add fields, save how you work, and fill your dashboard from Stripe, HubSpot or QuickBooks. It only changes those when you ask.</p>
         {!link && <Button kind="primary" className="justify-self-start" disabled={busy} onClick={() => void make()}>{busy ? "Making your link" : "Make my Claude link"}</Button>}
         {link && (
           <div className="grid gap-3 rounded-xl bg-raised p-4">
@@ -134,6 +134,37 @@ export function Dashboard() {
           ))}
         </ul>
       )}
+    </Card>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = { email: "Email", calendar: "Calendar", texts: "Texts", calls: "Calls", money: "Money", other: "Other" };
+
+/** Top of the Connections screen: what the member has plugged in. The tools live in their own Claude; the CRM only keeps the names. */
+export function MyConnections() {
+  const c = useQuery(api.claude.connections);
+  const remove = useMutation(api.claude.removeConnection);
+  if (c === undefined) return null;
+  const linked = c.links > 0;
+  return (
+    <Card title="Your connections" className="rise">
+      <div className="grid gap-4">
+        <p className="text-soft">Your own tools do the work. You plug them into your Claude, and this CRM never sees their passwords. The names below are what your Claude saved. This screen does not check that those tools still work.</p>
+        <ul className="grid gap-2">
+          <li className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-raised p-3">
+            <span className="grid"><b>Claude</b><span className="text-sm text-soft">{!linked ? "Runs your CRM from a chat and brings your tools with it." : c.lastUsedAt ? `Last used ${ago(c.lastUsedAt)}` : "Link made, not used yet"}</span></span>
+            {linked ? <Chip tone="good">Link made</Chip> : <a className={btnClass("primary")} href="#/settings">Connect Claude</a>}
+          </li>
+          {c.tools.map((t) => (
+            <li key={t.name} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl bg-raised p-3">
+              <span className="grid min-w-0"><b>{t.name}</b><span className="text-sm text-soft">{KIND_LABEL[t.kind] ?? "Other"} · name saved by your Claude · listed {ago(t.updatedAt)}</span></span>
+              <Button kind="quiet" aria-label={`Remove ${t.name} from this list`} title="Remove from this list" onClick={() => void remove({ name: t.name })}><Trash2 size={18} aria-hidden /></Button>
+            </li>
+          ))}
+        </ul>
+        {linked && c.tools.length === 0 && <p className="text-soft">No tools listed yet. In Claude, add Gmail or your calendar under Customize, then Connectors. Then say <b className="text-ink">"Update my CRM connections."</b></p>}
+        <p className="text-soft">To email, text or call from here, open a person and press <b className="text-ink">Reach out</b>. It opens your own mail or texts app. With Gmail in your Claude, you can also say <b className="text-ink">"Email Maya about the proposal"</b> and it is saved to her history.</p>
+      </div>
     </Card>
   );
 }

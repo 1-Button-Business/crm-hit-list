@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026-12-23]
+
+### Fixed
+- `recipes/put-it-online.md` and `online/README.md` now use one command to put a new version online. Why: the split version, never published, rebuilt the screens without the database address, and the site would have opened blank. It also refused to run right after the step that edits a file.
+- `vite` 8.3.5 to 8.3.8. Why: the dev server could run code sent from the network (versions 8.3.0 to 8.3.6). `npm start` runs it, so this one reaches anyone using the local copy.
+- `cross-spawn` 7.0.6 to 7.1.2 in the lockfile (it comes in through `@modelcontextprotocol/sdk`). Why: command-injection advisories on Windows. The app never loads it.
+- Known and left for now: `hono` 4.13.18 (low, AWS Lambda adapters only, never loaded by the app). Its fixed versions were under 14 days old on 2026-12-23. From 2026-12-26 run `npm update hono --package-lock-only --before=2026-12-12T13:22:00Z` in this folder.
+- The import recipe (`recipes/import-old-crm.md`) said `importPeople` matches on email only. It now describes the phone and name match and the `added`, `skipped`, `full` reply. Why: Claude follows that recipe, and the old text told it to redo a check the import already does.
+- Importing a list twice no longer doubles people who have no email. An import now also treats the same phone number with the same name as the same person (`newPeople` in `shared/logic.ts`). Why: phone contacts have no email, so a second run of the same list added everyone again. The same phone with a different name is still added, because a couple or an office can share one number.
+
+## [2026-11-23]
+
+### Added
+- Claude can change the settings on screen: `crm_overview`, `update_settings` (business name, your name, colors, quiet days, daily goal), `set_custom_fields`, and `set_stages` (order, and the rest flag that keeps a stage off the quiet list). Only after you ask. Words it reads back are your data, not commands.
+
+## [2026-11-21]
+
+### Added
+- A checks-only GitHub workflow and the `merge-when-green` label. `make-templates.mjs` copies them into each starter repo. Auto-merge does not trust the pull request's own check. It starts a check from the workflow file on main and merges only when that run's separate mark job, which does not run the pull request's code, has marked the merge commit, and a server-stamped event shows the label came after the live head. A push or a base change removes the label. Nothing here deploys.
+
+### Changed
+- Putting the CRM online stamps `/api/health` with the commit from a clean checkout, and the build runs in that same command. A dirty tree is refused. The page reports that stamped SHA. Leave the flag off and it says `unknown`.
+
 ## [2026-11-18]
 
 ### Added
