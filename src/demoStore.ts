@@ -2,7 +2,7 @@
 // visitor's own browser, so they can click around with made-up people.
 // Your real CRM never uses this file. It only runs when built with VITE_DEMO=1.
 import { config } from "../crm.config.ts";
-import { dayOf, peopleToCsv, tidyDay } from "../shared/logic.ts";
+import { dayOf, newPeople, peopleToCsv, tidyDay } from "../shared/logic.ts";
 import { emptyPerson } from "../shared/types.ts";
 import type { Db, Person, Touch } from "../shared/types.ts";
 import { samplePeople } from "./sample.ts";
@@ -64,7 +64,7 @@ export async function demoCall<T>(method: string, path: string, body?: unknown):
   switch (`${method} ${thing}${key ? "/:id" : ""}`) {
     case "GET db": break;
     case "POST people": { const p: Person = { ...emptyPerson(), stage: config.firstStage, createdAt: new Date().toISOString(), ...tidy(data as Partial<Person>), id: id() }; if (!p.name.trim()) fail("A name is required"); db.people.push(p); out = p; break; }
-    case "POST import": { const rows = body as Partial<Person>[]; for (const r of rows) db.people.push({ ...emptyPerson(), stage: config.firstStage, createdAt: new Date().toISOString(), ...tidy(r), id: id() }); out = { added: rows.length, skipped: 0 }; break; }
+    case "POST import": { const all = body as Partial<Person>[]; const rows = newPeople(db.people, all); for (const r of rows) db.people.push({ ...emptyPerson(), stage: config.firstStage, createdAt: new Date().toISOString(), ...tidy(r), id: id() }); out = { added: rows.length, skipped: all.length - rows.length, full: 0 }; break; }
     case "PATCH people/:id": out = Object.assign(person(), tidy(data as Partial<Person>)); break;
     case "DELETE people/:id": person(); db.people = db.people.filter((p) => p.id !== key); db.touches = db.touches.filter((t) => t.personId !== key); break;
     case "POST touches": {

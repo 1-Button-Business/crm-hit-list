@@ -1,8 +1,9 @@
 import { httpRouter } from "convex/server";
+import { ConvexError } from "convex/values";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
-import { INSTRUCTIONS, TOOLS, sha256 } from "./claude";
+import { FOUNDER_TOOLS, INSTRUCTIONS, TOOLS, sha256 } from "./claude";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -27,7 +28,12 @@ const mcp = httpAction(async (ctx, req) => {
   const { id, method, params = {} } = msg;
   if (id === undefined) return new Response(null, { status: 202 }); // notifications need no reply
 
-  const run = (tool: string, args: unknown) => ctx.runMutation(internal.claude.call, { hash, tool, args });
+  const refusal = (e: unknown) => e instanceof ConvexError && typeof e.data === "string" ? e.data : typeof (e as { data?: unknown }).data === "string" ? (e as { data: string }).data : "That did not go through. Try again.";
+  // The mutation throws on a refusal so Convex undoes every write in that call. This turns it back into a plain sentence for Claude.
+  const run = async (tool: string, args: unknown) => {
+    try { return await ctx.runMutation(internal.claude.call, { hash, tool, args }); }
+    catch (e) { return { ok: false as const, auth: false as const, error: refusal(e) }; }
+  };
   switch (method) {
     case "initialize": {
       const check = await run("__auth", {});
@@ -41,10 +47,22 @@ const mcp = httpAction(async (ctx, req) => {
       } });
     }
     case "ping": return json({ jsonrpc: "2.0", id, result: {} });
-    case "tools/list": return json({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    case "tools/list": {
+      // The plain list is public. The founders' tools are added only for a live founder key.
+      const who = await run("__auth", {});
+      const founder = who.ok && (who.result as { founder?: boolean } | null)?.founder === true;
+      return json({ jsonrpc: "2.0", id, result: { tools: TOOLS.filter((t) => founder || !FOUNDER_TOOLS.includes(t.name)) } });
+    }
     case "tools/call": {
       const name = String(params.name ?? "");
       if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `There is no tool called ${name}.`);
+      if ((FOUNDER_TOOLS as readonly string[]).includes(name)) {
+        const who = await run("__auth", {});
+        if (!who.ok) return json({ error: who.error }, 401);
+        if ((who.result as { founder?: boolean } | null)?.founder !== true) {
+          return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "This is for the 1BB founders." }], isError: true } });
+        }
+      }
       const out = await run(name, params.arguments ?? {});
       if (!out.ok && out.auth) return json({ error: out.error }, 401);
       const text = out.ok ? JSON.stringify(out.result) : out.error;

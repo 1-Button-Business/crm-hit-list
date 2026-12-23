@@ -3,6 +3,7 @@ import { Gift, Trash2 } from "lucide-react";
 import { config } from "../../crm.config.ts";
 import { addDays } from "../../shared/logic.ts";
 import type { Person, Touch, TouchKind } from "../../shared/types.ts";
+import { host } from "../api.ts";
 import { useCrm } from "../crm.ts";
 import { kindLabel } from "../dialogs.tsx";
 import { Area, Button, Card, Chip, Dialog, Empty, Field, Pick, btnClass, go, useOnce, useSaved } from "../ui.tsx";
@@ -79,6 +80,8 @@ export function PersonPage({ id }: { id: string }) {
         <Card title="What to remember">
           <Saved person={person} k="about" label="Pinned note" area placeholder="Family, goals, what they care about, how they like to be reached" />
         </Card>
+
+        {host.personExtra?.(person)}
 
         <Card title="History">
           <div className="grid gap-4">

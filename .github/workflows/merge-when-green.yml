@@ -1,0 +1,510 @@
+# Merge when green. The free-plan stand-in for a required check.
+#
+# This org is on GitHub Free, so a private repo cannot require a check before
+# merging. Label a pull request `merge-when-green` and this merges it once a
+# check main itself started is green. The Merge button still works. This is
+# a convention, not a lock.
+#
+# One trigger: workflow_run. GitHub always uses the copy of this file on main.
+# There is no pull_request trigger, and this job does not check out the pull
+# request.
+#
+# A pull request's own CI run is only a wake-up. This job does not trust its
+# conclusion or anything it prints. The pull request can rewrite that
+# workflow. For the pull request named on the wake-up (or, when the wake-up
+# names none, each open labelled pull request into main), this job reads the
+# current test merge M. It continues only when M's parents are the current
+# main tip and the pull request head, and M's .github/ tree matches main.
+# It then starts ci.yml with workflow_dispatch on ref main, passing M as the
+# commit to check out. The dispatch response includes the run id. If it does
+# not, nothing merges. That run must be on main, finish green, and its mark
+# job must succeed. The mark is a status on M written by github-actions for
+# that same run. A run name is not used. It never reads a log.
+#
+# A separate workflow on main removes the label when the head or base moves.
+# This job does not trust the order of commit events, because an older git
+# date can be listed before the label. The label counts only when a
+# server-stamped event for this pull request names the live head and the
+# label is after that stamp. A run from another pull request does not
+# count, and the check started by adding the label does not count. A push
+# after the label is stale. If that cannot be shown, nothing merges.
+#
+# It then reads the pull request again: still open, not a draft, label still
+# newer than the push, base is main, not a fork, same head, same M, and M's
+# parents are still the current main tip. Only then it merges, pinning the
+# head (--match-head-commit). After the merge it checks the commit that call
+# returned. GitHub cannot pin the base or the label. A human merge or a
+# retarget in the few milliseconds after that last read can still land this
+# pull request on a different main. We do not undo that. We comment, still
+# request CI on main, then the job goes red.
+#
+# One auto-merge runs at a time, and a running one is not cancelled. GitHub
+# keeps a single waiting run, so a later pull-request check can replace a
+# queued one before it starts. The replaced run merges nothing. Add the label
+# again to start a fresh check. The verification run and the post-merge check
+# do not take that waiting slot, so they cannot replace it.
+# The wait for the verification run is longer than the check's own time limit.
+#
+# The check steps come from main. The npm scripts inside the checked-out
+# tree still come from the pull request. A verification run does not use the
+# npm cache, so that code cannot poison the cache used on main. The label is
+# the human gate.
+#
+# If the branch is behind main, the comment says: do not merge onto main
+# yourself. Remove the label, update the branch with current main, wait for
+# the new check, then add the label again. A change under .github/ is not
+# fixed by that update. A fork is not merged by hand either.
+#
+# Adding the label retriggers CI, which wakes this job. Until this file is
+# on main, this job does not run. Merge the pull request that adds it by
+# hand. Do not add the label to that pull request.
+name: Merge when green
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  # Write, not read. Listing the verification run and starting it both need
+  # an actions scope. Read-only fails with 403.
+  actions: write
+  # Read, so the mark on the merge commit can be seen in a private repo.
+  statuses: read
+
+concurrency:
+  # Pull-request checks share one slot, so two merges cannot pass the final
+  # read together. A verification or a post-merge check gets its own slot.
+  # Those must not replace another pull request's waiting run. Never cancel
+  # a run that has started.
+  group: ${{ github.event.workflow_run.event == 'pull_request' && 'merge-when-green' || format('merge-when-green-skip-{0}', github.event.workflow_run.id) }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge labelled PRs whose CI is green
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Ignore runs that are not a pull request wake-up
+        id: target
+        env:
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_PATH" != ".github/workflows/ci.yml" ]; then
+            echo "Completed workflow was $RUN_PATH, not .github/workflows/ci.yml — nothing to merge."
+            exit 0
+          fi
+          # Our own verification, and the post-merge check, are dispatches.
+          # The job that started a verification is already waiting on it.
+          if [ "$RUN_EVENT" = "workflow_dispatch" ]; then
+            echo "CI run was a dispatch — not starting another."
+            exit 0
+          fi
+          if [ "$RUN_EVENT" != "pull_request" ]; then
+            echo "CI run was a $RUN_EVENT, not a pull_request — nothing to merge."
+            exit 0
+          fi
+          # The wake-up's conclusion is ignored on purpose. A pull request
+          # can make its own check green.
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify from main, then merge
+        if: steps.target.outputs.go == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # The wake-up's pull request list. Only the numbers are used.
+          # base.sha on that list is not read: it can follow live main.
+          PR_NUMBERS: ${{ toJson(github.event.workflow_run.pull_requests) }}
+        run: |
+          set -euo pipefail
+          # A failing call inside $(...) must stop the job.
+          shopt -s inherit_errexit
+
+          comment_once() {
+            local number="$1" marker="$2" body="$3" found
+            found=$(gh api --paginate --slurp "repos/$REPO/issues/${number}/comments?per_page=100" \
+              | jq -r --arg marker "$marker" '[.[][] | select(.body | contains($marker))] | length')
+            if [ "$found" != "0" ]; then
+              echo "PR #$number already has the note."
+              return 0
+            fi
+            gh pr comment "$number" --repo "$REPO" --body "$body"
+          }
+
+          note_behind() {
+            comment_once "$1" "merge-when-green update $2" \
+              "**Merge when green:** do not merge this by hand onto \`main\`. This is not the current test merge of \`$2\` into current \`main\`. Remove the label, update the branch with current \`main\`, wait for the new check to pass, then add the label again. <!-- merge-when-green update $2 -->"
+          }
+
+          note_workflow() {
+            comment_once "$1" "merge-when-green workflow $2" \
+              "**Merge when green:** do not merge this by hand onto \`main\`. This pull request changes files under \`.github/\`. Updating the branch with \`main\` and running the check again does not clear that. A person has to review the workflow change. <!-- merge-when-green workflow $2 -->"
+          }
+
+          note_fork() {
+            comment_once "$1" "merge-when-green fork $2" \
+              "**Merge when green:** do not merge this fork onto \`main\`. Auto-merge only runs for a pull request opened from this repository. The label was removed. <!-- merge-when-green fork $2 -->"
+            gh api --method DELETE "repos/$REPO/issues/${1}/labels/merge-when-green" || true
+          }
+
+          note_stale() {
+            comment_once "$1" "merge-when-green label $2" \
+              "**Merge when green:** this label was applied before the current push of \`$2\`. Do not merge this by hand onto \`main\`. Add the label again if this commit should merge. <!-- merge-when-green label $2 -->"
+            gh api --method DELETE "repos/$REPO/issues/${1}/labels/merge-when-green" || true
+          }
+
+          # Blobs under .github/ for this exact commit. "INCOMPLETE" means the
+          # tree was truncated or was not the tree of that commit.
+          github_blobs() {
+            local want="$1" commit tree_sha tree
+            commit=$(gh api "repos/$REPO/commits/${want}")
+            if [ "$(jq -r '.sha' <<<"$commit")" != "$want" ]; then
+              echo INCOMPLETE
+              return 0
+            fi
+            tree_sha=$(jq -r '.commit.tree.sha' <<<"$commit")
+            tree=$(gh api "repos/$REPO/git/trees/${tree_sha}?recursive=1")
+            if [ "$(jq -r '.sha' <<<"$tree")" != "$tree_sha" ] || [ "$(jq -r '.truncated' <<<"$tree")" != "false" ]; then
+              echo INCOMPLETE
+              return 0
+            fi
+            jq -r '.tree[]? | select(.path | startswith(".github/") or startswith("core/.github/")) | "\(.type)\t\(.mode)\t\(.sha)\t\(.path)"' <<<"$tree" | LC_ALL=C sort
+          }
+
+          # Prints "match <main> <merge>", or one word: moved, differ,
+          # unproven, incomplete. Uses CUR_PR and HEAD.
+          github_status() {
+            local main_sha merge_sha merge_commit parents tested base_paths
+            main_sha=$(gh api "repos/$REPO/commits/heads/main" | jq -r '.sha')
+            if ! printf '%s' "$main_sha" | grep -Eq '^[0-9a-f]{40}$'; then echo incomplete; return 0; fi
+            merge_sha=$(jq -r '.merge_commit_sha // empty' <<<"$CUR_PR")
+            if ! printf '%s' "$merge_sha" | grep -Eq '^[0-9a-f]{40}$'; then echo unproven; return 0; fi
+            merge_commit=$(gh api "repos/$REPO/commits/${merge_sha}")
+            if [ "$(jq -r '.sha' <<<"$merge_commit")" != "$merge_sha" ]; then echo unproven; return 0; fi
+            parents=$(jq -r '[.parents[].sha] | join(" ")' <<<"$merge_commit")
+            if [ "$parents" != "$main_sha $HEAD" ]; then echo moved; return 0; fi
+            tested=$(github_blobs "$merge_sha")
+            if [ "$tested" = "INCOMPLETE" ]; then echo incomplete; return 0; fi
+            base_paths=$(github_blobs "$main_sha")
+            if [ "$base_paths" = "INCOMPLETE" ]; then echo incomplete; return 0; fi
+            if [ "$tested" = "$base_paths" ]; then
+              printf 'match %s %s\n' "$main_sha" "$merge_sha"
+            else
+              echo differ
+            fi
+          }
+
+          # Start main's CI on M and wait for the run id the dispatch call
+          # returns. A missing id, a missing run, or a mark that run did not
+          # write is unproven. Prints success, failed, or unproven.
+          verify_dispatch() {
+            local number="$1" merge_sha="$2" head_sha="$3" main_sha="$4"
+            local corr tries i payload resp pinned one status conclusion mark found jobs marked
+            corr=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            if ! printf '%s' "$corr" | grep -Eq '^[0-9a-f]{32}$'; then echo unproven; return 0; fi
+            payload=$(jq -n --arg sha "$merge_sha" --arg corr "$corr" \
+              '{ref:"main", return_run_details:true, inputs:{sha:$sha, correlation:$corr}}')
+            if ! resp=$(printf '%s' "$payload" | gh api --method POST "repos/$REPO/actions/workflows/ci.yml/dispatches" --input -); then
+              echo unproven
+              return 0
+            fi
+            pinned=$(jq -r '.workflow_run_id // empty' <<<"$resp")
+            if ! printf '%s' "$pinned" | grep -Eq '^[0-9]+$'; then echo unproven; return 0; fi
+            # 101 tries with a 15s wait after the first look is 25 minutes,
+            # longer than CI's 20 minute limit. The job timeout is longer still.
+            tries="${VERIFY_POLL_TRIES:-101}"
+            i=0
+            while [ "$i" -lt "$tries" ]; do
+              if [ "$i" -gt 0 ]; then sleep "${VERIFY_POLL_SLEEP:-15}"; fi
+              i=$((i + 1))
+              if ! one=$(gh api "repos/$REPO/actions/runs/${pinned}"); then echo unproven; return 0; fi
+              if [ "$(jq -r '.id' <<<"$one")" != "$pinned" ]; then echo unproven; return 0; fi
+              if [ "$(jq -r '.path' <<<"$one")" != ".github/workflows/ci.yml" ]; then echo unproven; return 0; fi
+              if [ "$(jq -r '.event' <<<"$one")" != "workflow_dispatch" ]; then echo unproven; return 0; fi
+              if [ "$(jq -r '.head_branch' <<<"$one")" != "main" ]; then echo unproven; return 0; fi
+              if [ "$(jq -r '.head_sha' <<<"$one")" != "$main_sha" ]; then echo unproven; return 0; fi
+              status=$(jq -r '.status' <<<"$one")
+              if [ "$status" != "completed" ]; then continue; fi
+              conclusion=$(jq -r '.conclusion // "none"' <<<"$one")
+              if [ "$conclusion" != "success" ]; then echo failed; return 0; fi
+              if ! jobs=$(gh api --paginate --slurp "repos/$REPO/actions/runs/${pinned}/jobs?per_page=100"); then
+                echo unproven
+                return 0
+              fi
+              marked=$(jq -r --arg name "Mark the tested commit" '[.[] | .jobs[]? | select(.name == $name and .conclusion == "success" and .status == "completed")] | length' <<<"$jobs")
+              if [ "$marked" = "0" ]; then echo unproven; return 0; fi
+              mark="${GITHUB_SERVER_URL}/${REPO}/actions/runs/${pinned}"
+              if ! found=$(gh api --paginate --slurp "repos/$REPO/commits/${merge_sha}/statuses?per_page=100" | jq -r --arg ctx "merge-when-green/verify" --arg url "$mark" --arg bot "github-actions[bot]" '[.[][] | select(.state == "success" and .context == $ctx and .target_url == $url and .creator.login == $bot)] | length'); then
+                echo unproven
+                return 0
+              fi
+              if [ "$found" != "0" ]; then echo success; else echo unproven; fi
+              return 0
+            done
+            echo unproven
+          }
+
+          is_fork() {
+            local head_repo base_repo
+            head_repo=$(jq -r '.head.repo.full_name // empty' <<<"$1" | tr '[:upper:]' '[:lower:]')
+            base_repo=$(jq -r '.base.repo.full_name' <<<"$1" | tr '[:upper:]' '[:lower:]')
+            [ -z "$head_repo" ] || [ "$head_repo" != "$base_repo" ]
+          }
+
+          label_on() {
+            local on
+            on=$(gh api "repos/$REPO/issues/${1}/labels" | jq -r --arg name "merge-when-green" '[.[].name] | index($name) != null')
+            [ "$on" = "true" ]
+          }
+
+          # fresh: the last check on this pull request before the label was
+          # for the commit that was labeled, and that commit is still the
+          # live head. A run from another pull request does not count.
+          # GitHub's run payload has head.repo.id, not full_name.
+          # stale: the branch moved after the label, or the label was for a
+          # different commit. unproven: we cannot show it.
+          label_fresh() {
+            local number="$1" head="$2" href="$3" hid="$4" hurl="$5" timeline runs result actor perm level href_enc
+            if ! printf '%s' "$head" | grep -Eq '^[0-9a-f]{40}$'; then echo unproven; return 0; fi
+            if ! printf '%s' "$hid" | grep -Eq '^[0-9]+$'; then echo unproven; return 0; fi
+            if [ -z "$href" ] || [ -z "$hurl" ]; then echo unproven; return 0; fi
+            if ! timeline=$(gh api --paginate --slurp "repos/$REPO/issues/${number}/timeline?per_page=100"); then
+              echo unproven
+              return 0
+            fi
+            href_enc=$(jq -rn --arg s "$href" '$s|@uri')
+            if ! runs=$(gh api --paginate --slurp "repos/$REPO/actions/runs?branch=${href_enc}&event=pull_request&per_page=100"); then
+              echo unproven
+              return 0
+            fi
+            if ! result=$(jq -rn --arg name "merge-when-green" --arg head "$head" --arg n "$number" --arg href "$href" --arg hid "$hid" --arg hurl "$hurl" --argjson timeline "$timeline" --argjson runs "$runs" '
+              def stamp: .created_at // "";
+              def refsha: (.commit_id // .sha // "");
+              def ours:
+                . as $run
+                | select($run.event == "pull_request" and ($run.run_attempt == 1))
+                | select(any($run.pull_requests[]?;
+                    (.number | tostring) == $n
+                    and .head.ref == $href
+                    and ((.head.repo.id // "") | tostring) == $hid
+                    and (.head.repo.url // "") == $hurl
+                    and .head.sha == $run.head_sha));
+              ($timeline | [.[][]]) as $ev
+              | ([$ev[] | select(.event == "labeled" and (.label.name == $name)) | stamp | select(. != "")] | max // "") as $label
+              | [$runs | .[].workflow_runs[]? | ours | {t: stamp, sha: .head_sha} | select(.t != "")] as $matched
+              | ([$matched[] | select(.t < $label)] | max_by(.t) // null) as $before
+              | ([$matched[] | select(.t >= $label)] | min_by(.t) // null) as $at_label
+              | [$ev[] | select(.event == "base_ref_changed" or .event == "reopened" or .event == "automatic_base_change_succeeded" or .event == "head_ref_deleted" or .event == "head_ref_force_pushed" or .event == "head_ref_restored") | stamp | select(. != "" and . > $label)] as $moved_after
+              | [$ev[] | select((.event == "head_ref_force_pushed" or .event == "head_ref_restored") and (refsha != "" and refsha != $head) and stamp > ($before.t // "") and stamp < $label)] as $between
+              | if $label == "" or $at_label == null then "unproven"
+                elif ($moved_after | length) > 0 or ($between | length) > 0 then "stale"
+                elif $before == null or $before.sha != $head or $at_label.sha != $head then "stale"
+                else "fresh"
+                end
+            '); then
+              echo unproven
+              return 0
+            fi
+            case "$result" in
+              stale) echo stale; return 0 ;;
+              fresh) ;;
+              *) echo unproven; return 0 ;;
+            esac
+            actor=$(jq -rn --arg name "merge-when-green" --argjson timeline "$timeline" '
+              [ $timeline | .[][] | select(.event == "labeled" and (.label.name == $name)) ]
+              | max_by(.created_at // "") | .actor.login // ""
+            ')
+            case "$actor" in
+              ""|*[!A-Za-z0-9-]*) echo unproven; return 0 ;;
+            esac
+            if ! perm=$(gh api "repos/$REPO/collaborators/${actor}/permission"); then echo unproven; return 0; fi
+            level=$(jq -r '.permission // empty' <<<"$perm")
+            case "$level" in
+              admin|write) echo fresh ;;
+              *) echo unproven ;;
+            esac
+          }
+
+          # PR_NUMBERS is the workflow_run pull_requests array. Only .number
+          # is read. When it is empty, take open labelled pull requests into
+          # main. Never choose a pull request by its head SHA.
+          if [ -z "${PR_NUMBERS:-}" ] || [ "$PR_NUMBERS" = "null" ] || [ "$PR_NUMBERS" = "[]" ]; then
+            numbers=$(gh api --paginate --slurp "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+              | jq -r --arg name "merge-when-green" '.[][]? | select([.labels[]?.name] | index($name)) | .number')
+          else
+            numbers=$(jq -r '.[].number' <<<"$PR_NUMBERS")
+          fi
+          if [ -z "$numbers" ]; then
+            echo "No pull request to consider."
+            exit 0
+          fi
+
+          for number in $numbers; do
+            case "$number" in
+              ''|*[!0-9]*) echo "Skipping bad pull request id."; continue ;;
+            esac
+            pr=$(gh api "repos/$REPO/pulls/${number}")
+            if [ "$(jq -r '.state' <<<"$pr")" != "open" ]; then
+              echo "PR #$number is not open."
+              continue
+            fi
+            if [ "$(jq -r '.draft' <<<"$pr")" = "true" ]; then
+              echo "PR #$number is a draft — leaving it alone."
+              continue
+            fi
+            HEAD=$(jq -r '.head.sha' <<<"$pr")
+            if ! printf '%s' "$HEAD" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "PR #$number has no head SHA."
+              continue
+            fi
+            if is_fork "$pr"; then
+              echo "PR #$number is from a fork — refusing."
+              note_fork "$number" "$HEAD"
+              continue
+            fi
+            if [ "$(jq -r '.base.ref' <<<"$pr")" != "main" ]; then
+              echo "PR #$number does not target main — refusing."
+              continue
+            fi
+            if ! label_on "$number"; then
+              echo "PR #$number is not labelled."
+              continue
+            fi
+            freshness=$(label_fresh "$number" "$HEAD" "$(jq -r '.head.ref // empty' <<<"$pr")" "$(jq -r '.head.repo.id // empty' <<<"$pr")" "$(jq -r '.head.repo.url // empty' <<<"$pr")")
+            case "$freshness" in
+              fresh) ;;
+              stale)
+                echo "PR #$number label is older than the current push."
+                note_stale "$number" "$HEAD"
+                continue
+                ;;
+              *)
+                echo "PR #$number label time is $freshness — refusing."
+                continue
+                ;;
+            esac
+            if [ "$(jq -r '.mergeable_state' <<<"$pr")" = "dirty" ]; then
+              echo "PR #$number conflicts with main — unlabelling."
+              gh pr comment "$number" --repo "$REPO" \
+                --body "**Merge when green:** this branch conflicts with \`main\`. Do not merge it by hand onto \`main\`. Update the branch with current \`main\`, resolve the conflicts, push, then add the label again."
+              gh api --method DELETE "repos/$REPO/issues/${number}/labels/merge-when-green"
+              continue
+            fi
+
+            CUR_PR=$pr
+            line=$(github_status)
+            kind=${line%% *}
+            case "$kind" in
+              match) ;;
+              differ)
+                echo "PR #$number changes .github/ — a person has to review that."
+                note_workflow "$number" "$HEAD"
+                continue
+                ;;
+              moved|unproven)
+                echo "PR #$number is $kind — not the current test merge."
+                note_behind "$number" "$HEAD"
+                continue
+                ;;
+              *)
+                echo "PR #$number tree check is $kind — refusing."
+                continue
+                ;;
+            esac
+            main_verified=$(printf '%s' "$line" | awk '{print $2}')
+            merge_verified=$(printf '%s' "$line" | awk '{print $3}')
+
+            verdict=$(verify_dispatch "$number" "$merge_verified" "$HEAD" "$main_verified")
+            echo "PR #$number verification: $verdict"
+            case "$verdict" in
+              success) ;;
+              failed)
+                comment_once "$number" "merge-when-green verify-failed $merge_verified" \
+                  "**Merge when green:** the check main started for \`$merge_verified\` did not pass. Do not merge this by hand onto \`main\`. Fix the branch and push. The label stays, so the next wake-up runs that check again. <!-- merge-when-green verify-failed $merge_verified -->"
+                continue
+                ;;
+              *)
+                comment_once "$number" "merge-when-green verify-missing $merge_verified" \
+                  "**Merge when green:** the check main started for \`$merge_verified\` did not finish, so nothing was merged. Do not merge this by hand onto \`main\`. The label stays. <!-- merge-when-green verify-missing $merge_verified -->"
+                continue
+                ;;
+            esac
+
+            fresh=$(gh api "repos/$REPO/pulls/${number}")
+            now_head=$(jq -r '.head.sha' <<<"$fresh")
+            if [ "$now_head" != "$HEAD" ]; then
+              echo "PR #$number moved to $now_head while the check ran."
+              note_stale "$number" "$now_head"
+              continue
+            fi
+            if [ "$(jq -r '.state' <<<"$fresh")" != "open" ] \
+              || [ "$(jq -r '.draft' <<<"$fresh")" = "true" ] \
+              || [ "$(jq -r '.base.ref' <<<"$fresh")" != "main" ] \
+              || [ "$(jq -r '.merge_commit_sha // empty' <<<"$fresh")" != "$merge_verified" ]; then
+              echo "PR #$number changed while the check ran — refusing."
+              note_behind "$number" "$HEAD"
+              continue
+            fi
+            if is_fork "$fresh"; then
+              note_fork "$number" "$HEAD"
+              continue
+            fi
+            if ! label_on "$number"; then
+              echo "PR #$number lost the label — refusing."
+              continue
+            fi
+            freshness=$(label_fresh "$number" "$HEAD" "$(jq -r '.head.ref // empty' <<<"$fresh")" "$(jq -r '.head.repo.id // empty' <<<"$fresh")" "$(jq -r '.head.repo.url // empty' <<<"$fresh")")
+            if [ "$freshness" != "fresh" ]; then
+              echo "PR #$number label is $freshness after the check — refusing."
+              if [ "$freshness" = "stale" ]; then note_stale "$number" "$HEAD"; fi
+              continue
+            fi
+            if [ "$(jq -r '.mergeable_state' <<<"$fresh")" = "dirty" ]; then
+              echo "PR #$number conflicts — refusing."
+              continue
+            fi
+            CUR_PR=$fresh
+            line=$(github_status)
+            kind=${line%% *}
+            if [ "$kind" != "match" ] \
+              || [ "$(printf '%s' "$line" | awk '{print $2}')" != "$main_verified" ] \
+              || [ "$(printf '%s' "$line" | awk '{print $3}')" != "$merge_verified" ]; then
+              echo "PR #$number no longer matches $merge_verified on $main_verified — refusing."
+              if [ "$kind" = "differ" ]; then note_workflow "$number" "$HEAD"; else note_behind "$number" "$HEAD"; fi
+              continue
+            fi
+
+            echo "Merging #$number at $HEAD onto $main_verified."
+            # --match-head-commit pins the head. Call the merge API so the
+            # parent check uses the SHA that call returns, not a later read
+            # of main.
+            if merge_result=$(gh api --method PUT "repos/$REPO/pulls/${number}/merge" -f sha="$HEAD" -f merge_method=merge); then
+              created=$(jq -r '.sha // empty' <<<"$merge_result")
+              tip=$(gh api "repos/$REPO/commits/${created}")
+              parents=$(jq -r '[.parents[].sha] | join(" ")' <<<"$tip")
+              if [ "$(jq -r '.sha' <<<"$tip")" != "$created" ] || [ "$parents" != "$main_verified $HEAD" ]; then
+                gh pr comment "$number" --repo "$REPO" \
+                  --body "**Merge when green:** merged, but commit \`$created\` is not the test merge we checked. Its first parent should be \`$main_verified\` and its second \`$HEAD\`. Not reverting. A person needs to look. See the [run log]($GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID)."
+                echo "Merge commit $created parents ($parents) are not $main_verified $HEAD."
+                gh workflow run ci.yml --repo "$REPO" --ref main -f sha="$created" || \
+                  gh pr comment "$number" --repo "$REPO" \
+                    --body "**Merge when green:** also could not request CI on \`main\`. Run it from the Actions tab."
+                exit 1
+              fi
+              echo "Requesting CI for the new main tip."
+              gh workflow run ci.yml --repo "$REPO" --ref main -f sha="$created" || \
+                gh pr comment "$number" --repo "$REPO" \
+                  --body "**Merge when green:** merged, but requesting CI on \`main\` failed. Run *CI* on \`main\` from the Actions tab."
+            else
+              gh pr comment "$number" --repo "$REPO" \
+                --body "**Merge when green:** the check was green but the merge itself failed. Label removed so this stops retrying silently — see the [run log]($GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID)."
+              gh api --method DELETE "repos/$REPO/issues/${number}/labels/merge-when-green"
+            fi
+          done

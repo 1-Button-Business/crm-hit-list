@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Cable, CalendarHeart, Columns3, Handshake, Home, Menu, Plus, Settings as Cog, Sparkles, Upload, Users } from "lucide-react";
 import { config } from "../crm.config.ts";
+import { StageGate } from "./ownStages.ts";
 import { dayOf } from "../shared/logic.ts";
 import type { Person } from "../shared/types.ts";
-import { DEMO, useDb } from "./api.ts";
+import { DEMO, host, useDb } from "./api.ts";
 import { DemoBanner, Tour } from "./Tour.tsx";
 import { CrmContext } from "./crm.ts";
 import type { Crm } from "./crm.ts";
@@ -28,6 +29,7 @@ const DESTS: Dest[] = [
   { path: "pipeline", label: "Pipeline", icon: Columns3, main: true },
   { path: "dates", label: "Dates", icon: CalendarHeart, main: true },
   { path: "referrals", label: "Referrals", icon: Handshake },
+  ...host.screens.map(({ path, label, icon }) => ({ path, label, icon: icon as typeof Home })),
   { path: "connections", label: "Connections", icon: Cable },
   { path: "import", label: "Import", icon: Upload },
   { path: "grow", label: "Add features", icon: Sparkles },
@@ -127,9 +129,11 @@ export function App() {
   const screens: Record<string, ReactNode> = {
     today: <Today />, people: <People query={arg} />, person: <PersonPage id={arg} />, pipeline: <Pipeline />,
     dates: <Dates />, referrals: <Referrals />, import: <ImportPage />, connections: <Connections />, grow: <Grow />, settings: <SettingsPage />, more: <More />,
+    ...Object.fromEntries(host.screens.map((s) => [s.path, s.render()])),
   };
 
   return (
+    <StageGate settings={db.settings} hosted={host.hosted}>
     <CrmContext.Provider value={crm}>
       <a href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }} className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-xl focus:bg-surface focus:p-3">Skip to content</a>
       <div className="mx-auto grid min-h-dvh max-w-[90rem] gap-4 p-3 pb-24 sm:p-4 lg:grid-cols-[6rem_minmax(0,1fr)] lg:pb-4">
@@ -171,5 +175,6 @@ export function App() {
       <ReachOutDialog person={reaching?.person ?? null} templateId={reaching?.templateId} onClose={() => setReaching(null)} />
       <Toast {...toast} />
     </CrmContext.Provider>
+    </StageGate>
   );
 }

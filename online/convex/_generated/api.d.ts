@@ -16,6 +16,7 @@ import type * as crons from "../crons.js";
 import type * as http from "../http.js";
 import type * as members from "../members.js";
 import type * as owner from "../owner.js";
+import type * as shared from "../shared.js";
 import type * as sync from "../sync.js";
 
 import type {
@@ -33,6 +34,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   members: typeof members;
   owner: typeof owner;
+  shared: typeof shared;
   sync: typeof sync;
 }>;
 

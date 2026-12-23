@@ -54,7 +54,15 @@ test("import skips people whose email is already there", () => {
   const s = fresh();
   s.addPerson({ name: "Jane", email: "J@x.com" });
   const r = s.importPeople([{ name: "Jane again", email: "j@X.com" }, { name: "New", email: "n@x.com" }, { name: "Twin", email: "n@x.com" }, { name: "No email" }]);
-  assert.deepEqual(r, { added: 2, skipped: 2 });
+  assert.deepEqual(r, { added: 2, skipped: 2, full: 0 });
+});
+
+test("importing the same phone contacts twice does not double them", () => {
+  const s = fresh();
+  const list = [{ name: "Sam Lee", phone: "(555) 010-0100" }, { name: "Pat Lee", phone: "(555) 010-0100" }];
+  assert.deepEqual(s.importPeople(list), { added: 2, skipped: 0, full: 0 });
+  assert.deepEqual(s.importPeople(list), { added: 0, skipped: 2, full: 0 });
+  assert.equal(s.read().people.length, 2);
 });
 
 test("a daily backup is kept before the first change of the day", () => {

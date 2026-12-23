@@ -6,12 +6,20 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { config } from "../crm.config.ts";
-import { dayOf } from "../shared/logic.ts";
-import { personInput, settingsInput, touchInput } from "../shared/schemas.ts";
-import { TOUCH_KINDS, emptyPerson } from "../shared/types.ts";
+import { dayOf, newPeople } from "../shared/logic.ts";
+import type { ImportResult } from "../shared/logic.ts";
+import { customFieldsInput, personInput, settingsInput, tidyCustomFields, touchInput } from "../shared/schemas.ts";
+import { normalizeStages, stagesInput } from "../shared/stages.ts";
+import { emptyPerson } from "../shared/types.ts";
 import type { Db, Person, Settings, Touch } from "../shared/types.ts";
+import type { Stage } from "../presets/types.ts";
 
 export { personInput, settingsInput, touchInput };
+
+/** Stages on screen: the member's own list when they have one, otherwise the ones that came with this copy. */
+export function stagesFor(settings: Settings): Stage[] {
+  return settings.customStages?.length ? settings.customStages : config.stages;
+}
 
 const defaultSettings = (): Settings => ({
   businessName: "", yourName: "", theme: "",
@@ -58,8 +66,12 @@ export class Store {
     return p;
   }
 
+  private firstStage(db: Db) {
+    return stagesFor(db.settings)[0]!.id;
+  }
+
   private clean(db: Db, input: z.infer<typeof personInput>) {
-    if (input.stage !== undefined && !config.stages.some((s) => s.id === input.stage)) input.stage = config.firstStage;
+    if (input.stage !== undefined && !stagesFor(db.settings).some((s) => s.id === input.stage)) input.stage = this.firstStage(db);
     if (input.referredById && !db.people.some((p) => p.id === input.referredById)) input.referredById = "";
     return input;
   }
@@ -67,27 +79,20 @@ export class Store {
   addPerson(input: unknown): Person {
     const db = this.read();
     const data = this.clean(db, personInput.required({ name: true }).parse(input));
-    const p: Person = { ...emptyPerson(), stage: config.firstStage, createdAt: new Date().toISOString(), ...data, id: randomUUID() };
+    const p: Person = { ...emptyPerson(), stage: this.firstStage(db), createdAt: new Date().toISOString(), ...data, id: randomUUID() };
     db.people.push(p);
     this.write(db);
     return p;
   }
 
-  /** Add many at once. Skips anyone whose email is already in the CRM. */
-  importPeople(inputs: unknown): { added: number; skipped: number } {
+  /** Add many at once. Skips anyone already in the CRM: same email, or same phone and name. */
+  importPeople(inputs: unknown): ImportResult {
     const db = this.read();
     const rows = z.array(personInput.required({ name: true })).max(5000).parse(inputs);
-    const emails = new Set(db.people.map((p) => p.email.toLowerCase()).filter(Boolean));
-    let added = 0;
-    for (const row of rows) {
-      const email = (row.email ?? "").toLowerCase();
-      if (email && emails.has(email)) continue;
-      if (email) emails.add(email);
-      db.people.push({ ...emptyPerson(), stage: config.firstStage, createdAt: new Date().toISOString(), ...this.clean(db, row), id: randomUUID() });
-      added++;
-    }
-    if (added) this.write(db);
-    return { added, skipped: rows.length - added };
+    const fresh = newPeople(db.people, rows);
+    for (const row of fresh) db.people.push({ ...emptyPerson(), stage: this.firstStage(db), createdAt: new Date().toISOString(), ...this.clean(db, row), id: randomUUID() });
+    if (fresh.length) this.write(db);
+    return { added: fresh.length, skipped: rows.length - fresh.length, full: 0 };
   }
 
   updatePerson(id: string, input: unknown): Person {
@@ -158,6 +163,27 @@ export class Store {
     Object.assign(db.settings, settingsInput.parse(input));
     this.write(db);
     return db.settings;
+  }
+
+  /** Replace the extra boxes on every person. Send the full list; leave one out to remove it. */
+  setCustomFields(input: unknown) {
+    const fields = tidyCustomFields(customFieldsInput.parse(input).fields);
+    const db = this.read();
+    db.settings.customFields = fields;
+    this.write(db);
+    return fields;
+  }
+
+  /** Replace the pipeline. Anyone in a stage that is no longer on the list moves to the first stage. */
+  setStages(input: unknown) {
+    const out = normalizeStages(stagesInput.parse(input).stages);
+    const db = this.read();
+    const ids = new Set(out.map((s) => s.id));
+    const first = out[0]!.id;
+    for (const p of db.people) if (!ids.has(p.stage)) p.stage = first;
+    db.settings.customStages = out;
+    this.write(db);
+    return out;
   }
 }
 

@@ -2,7 +2,8 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Columns3, Share2 } from "lucide-react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { api } from "../convex/_generated/api";
 import { presets, setFlavor } from "../../crm.config.ts";
@@ -10,8 +11,10 @@ import { host } from "../../src/api.ts";
 import { Button, Card, Field, btnClass } from "../../src/ui.tsx";
 import { Account } from "./Account.tsx";
 import { Admin } from "./Admin.tsx";
-import { ConnectClaude, Dashboard } from "./Claude.tsx";
+import { ConnectClaude, Dashboard, MyConnections } from "./Claude.tsx";
 import { makeBackend } from "./backend.ts";
+import type { Stage } from "../../presets/types.ts";
+import { PersonSharing, SharedBoard, SharedClients, StagesCard } from "./Shared.tsx";
 import { TourCard } from "./TourCard.tsx";
 import { convex } from "./main.tsx";
 
@@ -276,16 +279,31 @@ function Choose({ ownSite }: { ownSite: boolean }) {
   );
 }
 
-function Hosted({ flavor, ownSite }: { flavor: Flavor; ownSite: boolean }) {
+function Hosted({ flavor, ownSite, stages, founder }: { flavor: Flavor; ownSite: boolean; stages: Stage[]; founder: boolean }) {
+  // The member's own stages sit on top of their CRM type. Runs again whenever they save new ones.
+  const stagesKey = JSON.stringify(stages);
+  useMemo(() => {
+    const p = presets[flavor];
+    setFlavor(stages.length > 0 ? { ...p, stages, firstStage: stages[0]!.id } : p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flavor, stagesKey]);
   // Runs once, before the CRM screens load.
   useState(() => {
-    setFlavor(presets[flavor]);
     host.ownSite = ownSite;
     delete document.documentElement.dataset.brand; // the CRM wears the member's own theme
     host.hosted = true;
     host.backend = makeBackend(convex);
-    host.settingsExtra = () => <><TourCard /><ConnectClaude /><Account /></>;
+    host.settingsExtra = () => <><StagesCard /><TourCard /><ConnectClaude /><Account /></>;
+    // Only the 1BB founders get the shared screen and the sharing card. The server checks again on every call.
+    if (founder) {
+      host.screens = [
+        { path: "board", label: "Shared board", icon: Columns3, render: () => <SharedBoard /> },
+        { path: "shared", label: "1BB clients", icon: Share2, render: () => <SharedClients /> },
+      ];
+      host.personExtra = (person) => <PersonSharing person={person} />;
+    }
     host.todayExtra = () => <Dashboard />;
+    host.connectionsExtra = () => <MyConnections />;
   });
   return <Suspense fallback={<Wait />}><Crm /></Suspense>;
 }
@@ -303,5 +321,5 @@ export function Hub() {
   if (!me.member) return <NotMember email={me.email} />;
   if (!own && location.pathname === "/admin") return <Admin />;
   if (!(me.flavor in presets)) return <Choose ownSite={own} />;
-  return <Hosted flavor={me.flavor as Flavor} ownSite={own} />;
+  return <Hosted flavor={me.flavor as Flavor} ownSite={own} stages={me.stages} founder={me.founder} />;
 }

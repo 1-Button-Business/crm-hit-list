@@ -6,7 +6,7 @@ import { v } from "convex/values";
 import type { QueryCtx } from "./_generated/server";
 import { query } from "./_generated/server";
 import { SETUP_STEPS } from "./claude";
-import { fail, ops, settingsRow } from "./crm";
+import { fail, founderOfEmail, ops, settingsRow } from "./crm";
 
 const admins = () => (process.env.ADMIN_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
 
@@ -56,7 +56,11 @@ export const members = query({
 export const memberCrm = query({
   args: { email: v.string() },
   handler: async (ctx, { email }) => {
-    if (!(await adminEmail(ctx))) return fail("Admins only.");
+    const me = await adminEmail(ctx);
+    if (!me) return fail("Admins only.");
+    // A founder's own CRM is private, even from the other founder. They share 1BB clients on the 1BB clients screen only.
+    const theirs = founderOfEmail(email);
+    if (theirs && theirs !== founderOfEmail(me)) return fail("A founder's own CRM is private. Shared 1BB clients are on the 1BB clients screen.");
     const user = await userByEmail(ctx, email.trim().toLowerCase());
     if (!user) return fail("That member has not signed in yet.");
     const db = await ops.db(ctx, user._id);

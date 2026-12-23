@@ -247,6 +247,47 @@ export function rowsToPeople(rows: string[][]): ImportRow[] {
   return out;
 }
 
+/** What an import did. `skipped` were already in the CRM. `full` did not fit under the hosted site's limit. */
+export type ImportResult = { added: number; skipped: number; full: number };
+
+/**
+ * A phone number as plain digits, so "(555) 010-0100" and "+1 555 010 0100" are the same number.
+ * "" when it is too short to trust.
+ */
+// ponytail: compares digits and drops a leading US 1. A number typed with and without another
+// country's code will not match. Use libphonenumber-js if members outside the US hit doubles.
+export function phoneKey(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  const local = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  return local.length >= 7 ? local : "";
+}
+
+type Contact = { name?: string; email?: string; phone?: string };
+const emailKey = (c: Contact) => (c.email ?? "").trim().toLowerCase();
+/** Phone plus name. A phone alone is not enough: a couple or an office can share one number. */
+const phoneNameKey = (c: Contact) => {
+  const phone = phoneKey(c.phone ?? "");
+  return phone ? `${phone} ${(c.name ?? "").trim().toLowerCase().replace(/\s+/g, " ")}` : "";
+};
+
+/**
+ * The rows of a list that are not in the CRM yet. Same email is the same person. Same phone
+ * and same name is the same person. A double inside the list itself is dropped too.
+ */
+export function newPeople<T extends Contact>(have: Contact[], rows: T[]): T[] {
+  const emails = new Set(have.map(emailKey).filter(Boolean));
+  const phones = new Set(have.map(phoneNameKey).filter(Boolean));
+  return rows.filter((row) => {
+    const email = emailKey(row);
+    const phone = phoneNameKey(row);
+    const known = Boolean((email && emails.has(email)) || (phone && phones.has(phone)));
+    // Remember both keys even for a skipped row, so its own double later in the list is caught too.
+    if (email) emails.add(email);
+    if (phone) phones.add(phone);
+    return !known;
+  });
+}
+
 /** People as CSV text, for backups and moving to another tool. */
 export function peopleToCsv(people: Person[]): string {
   const cols = ["name", "email", "phone", "company", "address", "birthday", "stage", "source", "followUpOn", "about"] as const;

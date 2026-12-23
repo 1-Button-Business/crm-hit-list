@@ -94,7 +94,10 @@ describe("the same rules as the copy people run themselves", () => {
     const row = { personId: jane.id, kind: "meeting" as const, body: "Intro", at: "2026-11-05T15:00:00.000Z", source: "calendar", ref: "cal:a1" };
     expect(await a.as.mutation(api.crm.importTouches, { rows: [row, row] })).toEqual({ added: 1, skipped: 1 });
     expect(await a.as.mutation(api.crm.importTouches, { rows: [row] })).toEqual({ added: 0, skipped: 1 });
-    expect(await a.as.mutation(api.crm.importPeople, { rows: [{ name: "Dup", email: "J@X.com" }, { name: "New", email: "n@x.com" }] })).toEqual({ added: 1, skipped: 1 });
+    expect(await a.as.mutation(api.crm.importPeople, { rows: [{ name: "Dup", email: "J@X.com" }, { name: "New", email: "n@x.com" }] })).toEqual({ added: 1, skipped: 1, full: 0 });
+    // Phone contacts have no email. A second run of the same list must not double them.
+    expect(await a.as.mutation(api.crm.importPeople, { rows: [{ name: "Sam Lee", phone: "(555) 010-0100" }] })).toEqual({ added: 1, skipped: 0, full: 0 });
+    expect(await a.as.mutation(api.crm.importPeople, { rows: [{ name: "sam lee", phone: "+1 555 010 0100" }] })).toEqual({ added: 0, skipped: 1, full: 0 });
   });
 
   test("picking a type sets its defaults, and switching moves people out of stages that no longer exist", async () => {
@@ -117,6 +120,6 @@ describe("the same rules as the copy people run themselves", () => {
       for (let i = 0; i < MAX_PEOPLE; i++) await ctx.db.insert("people", { userId: a.id, name: `P${i}`, email: "", phone: "", company: "", address: "", birthday: "", dates: [], stage: "new", tags: [], referredById: "", source: "", giftIdeas: "", about: "", fields: {}, followUpOn: "", followUpNote: "", createdAt: "2026-01-01T00:00:00.000Z" });
     });
     await expect(a.as.mutation(api.crm.addPerson, { person: { name: "One more" } })).rejects.toThrow("holds up to");
-    expect(await a.as.mutation(api.crm.importPeople, { rows: [{ name: "Two more" }] })).toEqual({ added: 0, skipped: 1 });
+    expect(await a.as.mutation(api.crm.importPeople, { rows: [{ name: "Two more" }] })).toEqual({ added: 0, skipped: 0, full: 1 });
   });
 });

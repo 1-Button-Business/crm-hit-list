@@ -59,8 +59,10 @@ export type Settings = {
   /** Reach-outs you want to make each day. */
   dailyGoal: number;
   theme: string;
-  /** Extra boxes a member added to every person (hosted site, usually through Claude). */
-  customFields?: { id: string; label: string; type?: string; placeholder?: string }[];
+  /** Extra boxes a member added to every person. type "date" shows a date box. */
+  customFields?: { id: string; label: string; type?: "text" | "date"; placeholder?: string }[];
+  /** The member's own pipeline. Empty means the stages that came with this copy. */
+  customStages?: { id: string; label: string; rest?: boolean }[];
 };
 
 export type Db = { people: Person[]; touches: Touch[]; settings: Settings };

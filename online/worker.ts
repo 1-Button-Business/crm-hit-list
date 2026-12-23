@@ -1,10 +1,30 @@
-// Serves the site's files, and passes Claude's connector calls (/mcp/...) on to the Convex back end.
-// Nothing else runs here: no data is read or kept by this Worker.
+// Serves the site's files, answers GET /api/health with this build's git SHA,
+// and passes Claude's connector calls (/mcp/...) on to the Convex back end.
+// Nothing else runs here: no member data is read or kept by this Worker.
 // The 1BB site's back end. A member's own site sets CONVEX_SITE in its Worker settings instead.
 const CONVEX_SITE = "";
 const VIDEO = "/tour.mp4";
+// 7 to 40 hex chars: a short git SHA or a full one. Anything else becomes "unknown"
+// so a mistaken setting cannot publish a secret on this public URL.
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/;
 
-type Env = { ASSETS: { fetch: (r: Request) => Promise<Response> }; CONVEX_SITE?: string };
+type Env = { ASSETS: { fetch: (r: Request) => Promise<Response> }; CONVEX_SITE?: string; GIT_SHA?: string };
+
+/** The SHA the deploy command stamped with --var GIT_SHA. Not a fingerprint of the files. */
+export function buildGitSha(env: { GIT_SHA?: string }): string {
+  const raw = (env.GIT_SHA ?? "").trim().toLowerCase();
+  return GIT_SHA_RE.test(raw) ? raw : "unknown";
+}
+
+function health(env: Env): Response {
+  return new Response(JSON.stringify({ ok: true, gitSha: buildGitSha(env) }), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
 
 /** Byte-range answers for the tour video. iPhones and Safari will not play a video without them. */
 // ponytail: reads the whole file (about 9 MB) per request; move the video to R2 if it grows past ~50 MB.
@@ -28,6 +48,15 @@ export async function serveVideo(req: Request, env: Env): Promise<Response> {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    // Public, and listed in wrangler.jsonc run_worker_first so the static files do not swallow it.
+    // No sign-in, no cookies, no member data: a later deploy curls this to prove the live SHA.
+    const healthPath = url.pathname === "/api/health" || url.pathname === "/api/health/";
+    if (healthPath && (req.method === "GET" || req.method === "HEAD")) {
+      const res = health(env);
+      // HEAD is the same answer with no body, so a probe can check the SHA without downloading it.
+      if (req.method === "HEAD") return new Response(null, { status: res.status, headers: res.headers });
+      return res;
+    }
     // No sign-in system here (the private link is the key), so sign-in discovery must say "not found",
     // not fall through to the home page, or Claude decides the connector needs OAuth.
     if (url.pathname.startsWith("/.well-known/")) return new Response("Not found", { status: 404 });

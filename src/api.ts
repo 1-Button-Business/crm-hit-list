@@ -1,6 +1,7 @@
 // Talks to the little server on your computer and keeps the screen in sync.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
+import type { ImportResult } from "../shared/logic.ts";
 import type { Db, Person, Settings, Touch, TouchKind } from "../shared/types.ts";
 
 /** True only on the online demo. Your own CRM always talks to its server. */
@@ -13,7 +14,9 @@ type Backend = <T>(method: string, path: string, body?: unknown) => Promise<T>;
  * The hosted site swaps in its own backend and a few extra buttons before the app loads.
  */
 /** ownSite: the hosted screens, but on the member's own web address with their own database (hub OWNER_EMAIL mode). */
-export const host: { hosted: boolean; ownSite: boolean; backend: Backend | null; settingsExtra: (() => ReactNode) | null; todayExtra: (() => ReactNode) | null } = { hosted: false, ownSite: false, backend: null, settingsExtra: null, todayExtra: null };
+/** screens: extra pages the hosted site adds to the menu. personExtra: an extra card on a person's page. connectionsExtra: the hosted site's own top card on Connections. */
+export type HostScreen = { path: string; label: string; icon: ComponentType<{ size?: number; className?: string }>; render: () => ReactNode };
+export const host: { hosted: boolean; ownSite: boolean; backend: Backend | null; settingsExtra: (() => ReactNode) | null; todayExtra: (() => ReactNode) | null; screens: HostScreen[]; personExtra: ((person: Person) => ReactNode) | null; connectionsExtra: (() => ReactNode) | null } = { hosted: false, ownSite: false, backend: null, settingsExtra: null, todayExtra: null, screens: [], personExtra: null, connectionsExtra: null };
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (host.backend) return host.backend<T>(method, path, body);
@@ -40,7 +43,7 @@ export type Actions = {
   addTouch: (personId: string, kind: TouchKind, body: string, followUpOn?: string) => Promise<Touch>;
   removeTouch: (id: string) => Promise<unknown>;
   updateSettings: (s: Partial<Settings>) => Promise<Settings>;
-  importPeople: (rows: Partial<Person>[]) => Promise<{ added: number; skipped: number }>;
+  importPeople: (rows: Partial<Person>[]) => Promise<ImportResult>;
   /** Save conversations that came from a connection. Doubles are skipped. */
   importTouches: (rows: Omit<Touch, "id">[]) => Promise<{ added: number; skipped: number }>;
 };
